@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Ledger database created at runtime
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
