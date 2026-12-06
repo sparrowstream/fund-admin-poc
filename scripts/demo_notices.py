@@ -38,6 +38,7 @@ def main() -> None:
         call = run_capital_call(
             conn,
             fund_name=USD_FUND,
+            call_number=1,
             call_percent=CALL_PERCENT,
             purpose=PURPOSE,
             due_date=DUE_DATE,

@@ -25,6 +25,19 @@ RECEIVING_BANK_NAME = "receiving_bank_name"
 RECEIVING_ACCOUNT_NUMBER = "receiving_account_number"
 RECEIVING_BANK_BIC = "receiving_bank_bic"
 RECEIVING_BANK_CURRENCY = "receiving_bank_currency"
+HIGH_RISK_COUNTRIES = "high_risk_countries"
+SANCTIONS_MATCH_THRESHOLD = "sanctions_match_threshold"
+SANCTIONED_COUNTRIES = "sanctioned_countries"
+
+# Cash controls for the fictional test funds. ZZ is a made-up high-risk country.
+# The threshold is a percentage: 85 means a name score of 85 or more is a hit.
+# Sanctioned countries are a separate list. Both test funds start with none,
+# so a country on the name list is not treated as sanctioned.
+CASH_SETTINGS = (
+    (HIGH_RISK_COUNTRIES, "ZZ"),
+    (SANCTIONS_MATCH_THRESHOLD, "85"),
+    (SANCTIONED_COUNTRIES, ""),
+)
 
 # The capital-call rules recorded for the two fictional test funds.
 CALL_SETTINGS = (
@@ -66,11 +79,21 @@ def record_setting(
     value: str,
     effective_date: str,
     source_document_reference: str,
+    allow_blank: bool = False,
 ) -> int:
-    """Append one fund setting and return its id."""
+    """Append one fund setting and return its id.
+
+    allow_blank stores an empty value. The sanctioned-country list uses that
+    when a fund has no sanctioned countries.
+    """
     owner_id = _existing_entity(conn, entity_id)
     name = require_text(setting_name, "setting_name")
-    stored_value = require_text(value, "value")
+    if allow_blank:
+        if not isinstance(value, str):
+            raise TypeError("value must be text.")
+        stored_value = value.strip()
+    else:
+        stored_value = require_text(value, "value")
     effective = _date_text(effective_date, "effective_date")
     source = require_text(source_document_reference, "source_document_reference")
     with conn:
@@ -188,6 +211,44 @@ def record_receiving_account(
             value=value,
             effective_date=effective_date,
             source_document_reference=source,
+        )
+
+
+def record_cash_settings(
+    conn: sqlite3.Connection,
+    entity_id: int,
+    *,
+    fund_name: str,
+    effective_date: str = "2026-01-01",
+) -> None:
+    """Record the cash settings once.
+
+    The high-risk list includes the fictional country ZZ. The sanctioned-country
+    list is empty. A second call does not add another copy of a setting that
+    is already there.
+    """
+    source = (
+        f"Fictional test compliance policy for {require_text(fund_name, 'fund_name')}"
+    )
+    for setting_name, value in CASH_SETTINGS:
+        already = conn.execute(
+            """
+            SELECT id FROM fund_settings
+            WHERE entity_id = ? AND setting_name = ?
+            LIMIT 1
+            """,
+            (entity_id, setting_name),
+        ).fetchone()
+        if already is not None:
+            continue
+        record_setting(
+            conn,
+            entity_id=entity_id,
+            setting_name=setting_name,
+            value=value,
+            effective_date=effective_date,
+            source_document_reference=source,
+            allow_blank=(value == ""),
         )
 
 

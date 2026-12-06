@@ -17,6 +17,7 @@ from pathlib import Path
 import sqlite3
 
 from agents.call_types import CallProposal, InvestorAmount
+from ledger.allocation import allocate_call
 from ledger.db import require_text
 from ledger.settings import (
     CALL_LIMIT,
@@ -78,7 +79,7 @@ def propose(
         )
 
     reasons = _broken_rules(conn, entity_id, percent, notice, due, investors)
-    total, amounts = _allocate(investors, percent)
+    total, amounts = allocate_call(investors, percent)
     lines = tuple(
         InvestorAmount(
             investor_id=investor["investor_id"],
@@ -155,7 +156,7 @@ def _amounts_within_unfunded(
     percent: int,
     reasons: list[str],
 ) -> None:
-    total, amounts = _allocate(investors, percent)
+    total, amounts = allocate_call(investors, percent)
     if sum(amounts) != total:
         reasons.append("The investor amounts do not add up to the call.")
     for investor, amount in zip(investors, amounts):
@@ -174,7 +175,7 @@ def _amounts_within_percent(
     maximum: int,
     reasons: list[str],
 ) -> None:
-    _total, amounts = _allocate(investors, percent)
+    _total, amounts = allocate_call(investors, percent)
     for investor, amount in zip(investors, amounts):
         commitment = int(investor["commitment_cents"])
         if amount * 100 > commitment * maximum:
@@ -182,25 +183,6 @@ def _amounts_within_percent(
                 f"{investor['investor_id']} call of {amount} cents is above "
                 f"{maximum} percent of that investor's commitment."
             )
-
-
-def _allocate(
-    investors: list[dict[str, object]], percent: int
-) -> tuple[int, list[int]]:
-    """Split the call in whole cents. Leftover cents follow investor id order."""
-    total_commitment = sum(int(investor["commitment_cents"]) for investor in investors)
-    call_total = total_commitment * percent // 100
-    amounts = [
-        int(investor["commitment_cents"]) * percent // 100 for investor in investors
-    ]
-    leftover = call_total - sum(amounts)
-    count = len(amounts)
-    index = 0
-    while leftover > 0:
-        amounts[index % count] += 1
-        leftover -= 1
-        index += 1
-    return call_total, amounts
 
 
 def _already_called(conn: sqlite3.Connection, entity_id: int, investor_id: str) -> int:

@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import scripts.make_test_data as GEN
+from agents.call_maker import allocate_call
 from ledger.db import connect
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -150,9 +151,15 @@ def test_each_fund_has_50_investors_and_two_calls(generated: Generated) -> None:
             percent = rows[0].percent
             assert 0 < percent < 100
             assert len({call.due for call in rows}) == 1
-            for call in rows:
+            ordered = sorted(rows, key=lambda call: call.investor_id)
+            call_total, amounts = allocate_call(
+                [{"commitment_cents": call.commitment_minor} for call in ordered],
+                percent,
+            )
+            assert sum(call.amount_due_minor for call in ordered) == call_total
+            for call, amount in zip(ordered, amounts):
                 assert call.commitment_minor == _minor(commitments[call.investor_id])
-                assert call.amount_due_minor * 100 == call.commitment_minor * percent
+                assert call.amount_due_minor == amount
                 assert call.amount_due_minor > 0
 
 

@@ -22,6 +22,7 @@ from ledger import (
     post_entry,
     record_test_fund_call_settings,
 )
+from ledger.exceptions import open_exceptions
 from ledger.settings import record_call_settings
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -106,6 +107,7 @@ def test_call_over_25_percent_or_beyond_unfunded_is_refused(
     too_large = run_capital_call(
         conn,
         fund_name="Fictional Pocket Test Fund",
+        call_number=1,
         call_percent=26,
         purpose=PURPOSE,
         due_date=DUE,
@@ -124,6 +126,7 @@ def test_call_over_25_percent_or_beyond_unfunded_is_refused(
     beyond = run_capital_call(
         conn,
         fund_name="Fictional Pocket Test Fund",
+        call_number=1,
         call_percent=20,
         purpose=PURPOSE,
         due_date=DUE,
@@ -146,6 +149,7 @@ def test_short_notice_is_refused(conn: sqlite3.Connection, tmp_path: Path) -> No
     result = run_capital_call(
         conn,
         fund_name="Fictional Pocket Test Fund",
+        call_number=1,
         call_percent=10,
         purpose=PURPOSE,
         due_date=TOO_SOON,
@@ -227,6 +231,7 @@ def test_checker_catches_an_altered_maker_amount(
     result = run_capital_call(
         conn,
         fund_name="Fictional Pocket Test Fund",
+        call_number=1,
         call_percent=10,
         purpose=PURPOSE,
         due_date=DUE,
@@ -248,6 +253,7 @@ def test_nothing_is_posted_without_gp_approval(
     missing = run_capital_call(
         conn,
         fund_name="Fictional Pocket Test Fund",
+        call_number=1,
         call_percent=10,
         purpose=PURPOSE,
         due_date=DUE,
@@ -258,6 +264,7 @@ def test_nothing_is_posted_without_gp_approval(
     blank = run_capital_call(
         conn,
         fund_name="Fictional Pocket Test Fund",
+        call_number=1,
         call_percent=10,
         purpose=PURPOSE,
         due_date=DUE,
@@ -282,6 +289,7 @@ def test_successful_call_posts_and_records_each_step(
     result = run_capital_call(
         conn,
         fund_name="Fictional Pocket Test Fund",
+        call_number=1,
         call_percent=10,
         purpose=PURPOSE,
         due_date=DUE,
@@ -334,6 +342,61 @@ def test_successful_call_posts_and_records_each_step(
     assert {row["ai_model"] for row in proofs} == {"none"}
     assert proofs[2]["approver"] == GP
     assert proofs[3]["approver"] == GP
+
+
+def test_the_same_call_posts_once(conn: sqlite3.Connection, tmp_path: Path) -> None:
+    path = _pocket(tmp_path)
+    _fund(conn, "Fictional Pocket Test Fund")
+    first = run_capital_call(
+        conn,
+        fund_name="Fictional Pocket Test Fund",
+        call_number=1,
+        call_percent=10,
+        purpose=PURPOSE,
+        due_date=DUE,
+        notice_date=NOTICE,
+        gp_approver=GP,
+        investors_path=path,
+    )
+    posted = _count(conn, "journal_entries")
+    second = run_capital_call(
+        conn,
+        fund_name="Fictional Pocket Test Fund",
+        call_number=1,
+        call_percent=10,
+        purpose=PURPOSE,
+        due_date=DUE,
+        notice_date=NOTICE,
+        gp_approver=GP,
+        investors_path=path,
+    )
+    another = run_capital_call(
+        conn,
+        fund_name="Fictional Pocket Test Fund",
+        call_number=2,
+        call_percent=10,
+        purpose=PURPOSE,
+        due_date="2026-06-15",
+        notice_date="2026-06-01",
+        gp_approver=GP,
+        investors_path=path,
+    )
+
+    assert first.status == "posted"
+    assert len(first.entry_ids) == posted
+    assert second.status == "exception"
+    assert second.entry_ids == ()
+    assert "already posted" in second.detail
+    assert _count(conn, "journal_entries") == posted + len(another.entry_ids)
+    assert another.status == "posted"
+    rows = open_exceptions(conn)
+    assert len(rows) == 1
+    assert rows[0]["exception_type"] == "duplicate_call"
+    assert rows[0]["owner"] == "operations"
+    assert rows[0]["status"] == "open"
+    assert rows[0]["investor_id"] is None
+    assert rows[0]["payment_ref"] is None
+    assert "Call 1" in rows[0]["reason"]
 
 
 def test_test_funds_get_the_three_call_settings(conn: sqlite3.Connection) -> None:

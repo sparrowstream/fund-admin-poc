@@ -2,8 +2,10 @@
 
 The maker proposes. The checker recomputes the call on its own. A named
 GP approver then has to approve. The ledger is posted only when the checker
-agrees and that approval is present. Each investor gets one balanced entry
-in the fund's books: debit capital call receivable, credit called capital.
+agrees and that approval is present. A call number that is already on the
+fund's books is refused: an exception is recorded and nothing is posted.
+Each investor gets one balanced entry in the fund's books: debit capital
+call receivable, credit called capital.
 
 Every step writes a proof-of-work row. The model used is none.
 This file does not read data/test/answer_key.csv.
@@ -19,6 +21,7 @@ import sqlite3
 from agents import call_checker, call_maker
 from agents.call_types import CallProposal, CapitalCallResult, CheckReport
 from ledger.db import require_text
+from ledger.exceptions import OPERATIONS, record_exception
 from ledger.journal import JournalLine, create_account, post_entry
 from ledger.proof import record_proof
 
@@ -27,6 +30,7 @@ def run_capital_call(
     conn: sqlite3.Connection,
     *,
     fund_name: str,
+    call_number: int,
     call_percent: int,
     purpose: str,
     due_date: str,
@@ -35,7 +39,12 @@ def run_capital_call(
     investors_path: Path | None = None,
     task_id: str | None = None,
 ) -> CapitalCallResult:
-    """Propose, check, and post a call when the GP has approved it."""
+    """Propose, check, and post a call when the GP has approved it.
+
+    call_number identifies the call inside the fund. The same number cannot
+    be posted twice.
+    """
+    number = _call_number(call_number)
     call_task = task_id or f"capital-call-{uuid.uuid4().hex}"
     proposal = call_maker.propose(
         conn,
@@ -113,6 +122,34 @@ def run_capital_call(
             detail=reason,
         )
 
+    if proposal.entity_id is None:
+        raise RuntimeError("Cannot post a call without a fund.")
+    if _call_number_posted(conn, proposal.entity_id, number):
+        reason = (
+            f"Call {number} is already posted for {proposal.fund_name}. "
+            "The second attempt was not posted."
+        )
+        record_exception(
+            conn,
+            exception_type="duplicate_call",
+            entity_id=proposal.entity_id,
+            investor_id=None,
+            payment_ref=None,
+            reason=reason,
+            owner=OPERATIONS,
+            status="open",
+        )
+        proof_ids.append(_exception(conn, call_task, proposal, report, reason))
+        return CapitalCallResult(
+            status="exception",
+            task_id=call_task,
+            proposal=proposal,
+            check=report,
+            entry_ids=(),
+            proof_ids=tuple(proof_ids),
+            detail=reason,
+        )
+
     proof_ids.append(
         _proof(
             conn,
@@ -125,7 +162,7 @@ def run_capital_call(
             approver=approver,
         )
     )
-    entry_ids = _post(conn, proposal)
+    entry_ids = _post(conn, proposal, number)
     proof_ids.append(
         _proof(
             conn,
@@ -152,7 +189,7 @@ def run_capital_call(
     )
 
 
-def _post(conn: sqlite3.Connection, proposal: CallProposal) -> list[int]:
+def _post(conn: sqlite3.Connection, proposal: CallProposal, call_number: int) -> list[int]:
     if proposal.entity_id is None:
         raise RuntimeError("Cannot post a call without a fund.")
     entry_ids: list[int] = []
@@ -178,7 +215,7 @@ def _post(conn: sqlite3.Connection, proposal: CallProposal) -> list[int]:
                 entry_date=proposal.notice_date,
                 description=(
                     f"Capital call {proposal.purpose} for {line.investor_name} "
-                    f"({line.investor_id}), due {proposal.due_date}"
+                    f"({line.investor_id}), due {proposal.due_date}, call {call_number}"
                 ),
                 made_by="capital-call-workflow",
                 lines=[
@@ -258,6 +295,29 @@ def _proposal_inputs(proposal: CallProposal) -> dict[str, object]:
             for line in proposal.lines
         ],
     }
+
+
+def _call_number(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError("call_number must be a whole number.")
+    if value <= 0:
+        raise ValueError("call_number must be a positive whole number.")
+    return value
+
+
+def _call_number_posted(conn: sqlite3.Connection, entity_id: int, call_number: int) -> bool:
+    """True when this fund already has a journal entry for that call number."""
+    row = conn.execute(
+        """
+        SELECT id
+        FROM journal_entries
+        WHERE entity_id = ?
+          AND description LIKE ('Capital call %, call ' || ?)
+        LIMIT 1
+        """,
+        (entity_id, str(call_number)),
+    ).fetchone()
+    return row is not None
 
 
 def _approver_name(value: str | None) -> str | None:
