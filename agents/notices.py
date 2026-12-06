@@ -51,7 +51,7 @@ _TOKENS = (
     "bank_details",
 )
 _DESCRIPTION = re.compile(
-    r"^Capital call (.*) for (.*) \(([A-Za-z0-9-]+)\), due (\d{4}-\d{2}-\d{2})$"
+    r"^Capital call (.*) for (.*) \(([A-Za-z0-9-]+)\), due (\d{4}-\d{2}-\d{2})(?:, call (\d+))?$"
 )
 _RECEIVABLE = " capital call receivable"
 _PLAIN = str.maketrans(

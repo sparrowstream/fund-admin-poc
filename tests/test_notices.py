@@ -79,6 +79,7 @@ def test_placeholders_are_filled_with_exact_figures(
     call = run_capital_call(
         conn,
         fund_name=USD_FUND,
+        call_number=1,
         call_percent=20,
         purpose=PURPOSE,
         due_date=DUE,
@@ -582,6 +583,7 @@ def _posted_call(
     call = run_capital_call(
         conn,
         fund_name=POCKET,
+        call_number=1,
         call_percent=percent,
         purpose=PURPOSE,
         due_date=DUE,

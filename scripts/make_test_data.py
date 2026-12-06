@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from ledger.allocation import allocate_call
 from ledger.db import DEFAULT_DB_PATH, connect
 from ledger.entities import create_entity
 
@@ -102,8 +103,9 @@ COUNTRIES = (
     "SG",
     "US",
 )
-# Whole cents. Every choice is a multiple of 250,000.00, so 20% and 15% calls
-# and the 90% short payments land on a cent.
+# Whole cents. Choices are multiples of 250,000.00, so a 20% or 15% call and
+# a 90% short payment land on a cent. The amount billed is still the call
+# maker's split, including any leftover cent, not a separate rounding rule.
 COMMITMENT_CHOICES = tuple(range(100_000_000, 500_000_000 + 1, 25_000_000))
 
 SANCTIONS = (
@@ -345,7 +347,11 @@ def build_dataset() -> Dataset:
     for fund in FUNDS:
         fund_investors = [investor for investor in investors if investor.fund_code == fund.code]
         for call in fund.calls:
-            call_obligations = [make_obligation(fund, call, investor) for investor in fund_investors]
+            due_by_investor = _due_by_investor(fund_investors, call.percent)
+            call_obligations = [
+                make_obligation(fund, call, investor, due_by_investor[investor.investor_id])
+                for investor in fund_investors
+            ]
             obligations.extend(call_obligations)
             assigned = assign_rates(rng, fund, call, fund_investors, call_index)
             for obligation in call_obligations:
@@ -394,9 +400,21 @@ def build_investors(rng: random.Random) -> list[Investor]:
     return investors
 
 
-def make_obligation(fund: FundSpec, call: CallSpec, investor: Investor) -> Obligation:
-    if investor.commitment_minor * call.percent % 100 != 0:
-        raise RuntimeError("Call amount would need a fraction of a cent.")
+def _due_by_investor(investors: list[Investor], percent: int) -> dict[str, int]:
+    """The amount each investor is billed, using the call maker's split."""
+    ordered = sorted(investors, key=lambda investor: investor.investor_id)
+    _total, amounts = allocate_call(
+        [{"commitment_cents": investor.commitment_minor} for investor in ordered],
+        percent,
+    )
+    return {investor.investor_id: amount for investor, amount in zip(ordered, amounts)}
+
+
+def make_obligation(
+    fund: FundSpec, call: CallSpec, investor: Investor, amount_due_minor: int
+) -> Obligation:
+    if amount_due_minor <= 0:
+        raise RuntimeError(f"{investor.investor_id} has no call amount.")
     number = investor.investor_id.split("-")[1]
     return Obligation(
         call_id=f"{fund.currency}-C{call.number}",
@@ -409,7 +427,7 @@ def make_obligation(fund: FundSpec, call: CallSpec, investor: Investor) -> Oblig
         investor_id=investor.investor_id,
         investor_name=investor.name,
         commitment_minor=investor.commitment_minor,
-        amount_due_minor=investor.commitment_minor * call.percent // 100,
+        amount_due_minor=amount_due_minor,
         payment_reference=f"{fund.currency}-C{call.number}-{number}",
         bank_account=investor.bank_account,
     )
@@ -658,10 +676,13 @@ def validate(dataset: Dataset) -> None:
             if len(rows) != INVESTORS_PER_FUND:
                 raise RuntimeError(f"{fund.code} call {call.number} must bill every investor.")
             week = month = short = wrong = on_time_full = 0
+            due_by_investor = _due_by_investor(fund_investors, call.percent)
             for obligation in rows:
                 payment = payments_by_key.get((obligation.call_id, obligation.investor_id))
-                if obligation.amount_due_minor * 100 != obligation.commitment_minor * obligation.percent:
-                    raise RuntimeError("Amount due is not the stated share of the commitment.")
+                if obligation.amount_due_minor != due_by_investor[obligation.investor_id]:
+                    raise RuntimeError(
+                        f"{obligation.investor_id} is not billed the call maker's amount."
+                    )
                 for case_type in cases_for(obligation, payment):
                     observed.add((case_type, obligation.call_id, obligation.investor_id))
                 if payment is None:
