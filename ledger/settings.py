@@ -21,6 +21,10 @@ MINIMUM_NOTICE_BUSINESS_DAYS = "minimum_notice_business_days"
 MAXIMUM_CALL_PERCENT = "maximum_call_percent"
 CALL_LIMIT = "call_limit"
 UNFUNDED_COMMITMENT = "unfunded_commitment"
+RECEIVING_BANK_NAME = "receiving_bank_name"
+RECEIVING_ACCOUNT_NUMBER = "receiving_account_number"
+RECEIVING_BANK_BIC = "receiving_bank_bic"
+RECEIVING_BANK_CURRENCY = "receiving_bank_currency"
 
 # The capital-call rules recorded for the two fictional test funds.
 CALL_SETTINGS = (
@@ -32,6 +36,25 @@ CALL_SETTINGS = (
 TEST_FUNDS = (
     ("Fictional Larkspur Test Fund I", "USD"),
     ("Fictional Bramble Test Fund I", "GBP"),
+)
+
+# Fictional accounts the two test funds receive capital into.
+# The account numbers are the collection accounts on the made-up bank statements.
+TEST_RECEIVING_ACCOUNTS = (
+    (
+        "Fictional Larkspur Test Fund I",
+        "Fictional Custodian Test Bank",
+        "TEST-COLLECTION-USD",
+        "FAKEUSXX",
+        "USD",
+    ),
+    (
+        "Fictional Bramble Test Fund I",
+        "Fictional Custodian Test Bank",
+        "TEST-COLLECTION-GBP",
+        "FAKEGBXX",
+        "GBP",
+    ),
 )
 
 
@@ -124,6 +147,50 @@ def record_call_settings(
         )
 
 
+def record_receiving_account(
+    conn: sqlite3.Connection,
+    entity_id: int,
+    *,
+    fund_name: str,
+    bank_name: str,
+    account_number: str,
+    bic: str,
+    currency: str,
+    effective_date: str = "2026-01-01",
+) -> None:
+    """Record the fund's own receiving bank account once.
+
+    A second call does not add another copy of a setting that is already there.
+    Notices pay this account, not an investor's own bank.
+    """
+    source = f"Fictional test collection account for {require_text(fund_name, 'fund_name')}"
+    stored = (
+        (RECEIVING_BANK_NAME, bank_name),
+        (RECEIVING_ACCOUNT_NUMBER, account_number),
+        (RECEIVING_BANK_BIC, bic),
+        (RECEIVING_BANK_CURRENCY, currency),
+    )
+    for setting_name, value in stored:
+        already = conn.execute(
+            """
+            SELECT id FROM fund_settings
+            WHERE entity_id = ? AND setting_name = ?
+            LIMIT 1
+            """,
+            (entity_id, setting_name),
+        ).fetchone()
+        if already is not None:
+            continue
+        record_setting(
+            conn,
+            entity_id=entity_id,
+            setting_name=setting_name,
+            value=value,
+            effective_date=effective_date,
+            source_document_reference=source,
+        )
+
+
 def record_test_fund_call_settings(conn: sqlite3.Connection) -> None:
     """Record the capital-call settings on both fictional test funds.
 
@@ -148,6 +215,23 @@ def record_test_fund_call_settings(conn: sqlite3.Connection) -> None:
                 )
             entity_id = int(row["id"])
         record_call_settings(conn, entity_id, fund_name=fund_name)
+        for (
+            account_fund,
+            bank_name,
+            account_number,
+            bic,
+            account_currency,
+        ) in TEST_RECEIVING_ACCOUNTS:
+            if account_fund == fund_name:
+                record_receiving_account(
+                    conn,
+                    entity_id,
+                    fund_name=fund_name,
+                    bank_name=bank_name,
+                    account_number=account_number,
+                    bic=bic,
+                    currency=account_currency,
+                )
 
 
 def _existing_entity(conn: sqlite3.Connection, entity_id: int) -> int:
