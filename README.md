@@ -18,3 +18,9 @@ Agents do the work. They prepare a capital call, check it, and record what they 
 ```
 pip install -r requirements.txt
 ```
+
+## Test data
+
+`python scripts/make_test_data.py` rebuilds the made-up investors, capital calls, and bank statements in `data/test/`. It uses a fixed random seed, so the files stay the same every time. The run adds two fund entities to the ledger, one in USD and one in GBP. It does not post investors, calls, or payments.
+
+`data/test/answer_key.csv` is for tests and scoring only. Agents must not read it.

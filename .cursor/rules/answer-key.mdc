@@ -1,0 +1,14 @@
+---
+description: Keep the capital-call answer key out of agent work
+alwaysApply: true
+---
+
+# Do not read the answer key
+
+`data/test/answer_key.csv` lists planted payment exceptions and the outcome each one should get. It exists only so tests and scoring can check results.
+
+- Do not open, search, quote, or summarize `data/test/answer_key.csv`.
+- Do not use it to decide whether a payment is late, short, unpaid, or a compliance exception.
+- Use `investors.csv`, `calls.csv`, the camt.053 files, and `sanctions_list.csv` for the work.
+
+Tests in `tests/` may read the answer key.
