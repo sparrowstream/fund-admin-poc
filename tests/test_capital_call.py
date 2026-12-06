@@ -352,12 +352,24 @@ def test_test_funds_get_the_three_call_settings(conn: sqlite3.Connection) -> Non
         ("Fictional Bramble Test Fund I", "call_limit", "unfunded_commitment"),
         ("Fictional Bramble Test Fund I", "maximum_call_percent", "25"),
         ("Fictional Bramble Test Fund I", "minimum_notice_business_days", "10"),
+        ("Fictional Bramble Test Fund I", "receiving_account_number", "TEST-COLLECTION-GBP"),
+        ("Fictional Bramble Test Fund I", "receiving_bank_bic", "FAKEGBXX"),
+        ("Fictional Bramble Test Fund I", "receiving_bank_currency", "GBP"),
+        ("Fictional Bramble Test Fund I", "receiving_bank_name", "Fictional Custodian Test Bank"),
         ("Fictional Larkspur Test Fund I", "call_limit", "unfunded_commitment"),
         ("Fictional Larkspur Test Fund I", "maximum_call_percent", "25"),
         ("Fictional Larkspur Test Fund I", "minimum_notice_business_days", "10"),
+        ("Fictional Larkspur Test Fund I", "receiving_account_number", "TEST-COLLECTION-USD"),
+        ("Fictional Larkspur Test Fund I", "receiving_bank_bic", "FAKEUSXX"),
+        ("Fictional Larkspur Test Fund I", "receiving_bank_currency", "USD"),
+        ("Fictional Larkspur Test Fund I", "receiving_bank_name", "Fictional Custodian Test Bank"),
     ]
     assert all(row["effective_date"] == "2026-01-01" for row in rows)
-    assert all("Fictional test LPA" in row["source_document_reference"] for row in rows)
+    for row in rows:
+        if str(row["setting_name"]).startswith("receiving_"):
+            assert "collection account" in row["source_document_reference"]
+        else:
+            assert "Fictional test LPA" in row["source_document_reference"]
     setting_id = conn.execute("SELECT id FROM fund_settings LIMIT 1").fetchone()["id"]
     with pytest.raises(sqlite3.IntegrityError, match="append-only"):
         conn.execute(

@@ -227,3 +227,6 @@ data/*.db
 data/*.db-journal
 data/*.db-wal
 data/*.db-shm
+
+# Released investor notices and other generated output
+data/output/
