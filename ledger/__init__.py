@@ -21,6 +21,11 @@ from ledger.journal import (
     post_reversal,
 )
 from ledger.proof import record_proof
+from ledger.settings import (
+    record_setting,
+    record_test_fund_call_settings,
+    setting_value,
+)
 
 __all__ = [
     "DEFAULT_DB_PATH",
@@ -42,4 +47,7 @@ __all__ = [
     "post_linked_entries",
     "post_reversal",
     "record_proof",
+    "record_setting",
+    "record_test_fund_call_settings",
+    "setting_value",
 ]

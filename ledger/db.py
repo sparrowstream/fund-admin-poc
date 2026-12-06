@@ -33,6 +33,7 @@ APPEND_ONLY_TABLES = (
     "journal_entries",
     "journal_lines",
     "proof_of_work",
+    "fund_settings",
 )
 
 _ENTITY_TYPE_LIST = ", ".join(f"'{name}'" for name in ENTITY_TYPES)
@@ -96,6 +97,21 @@ CREATE INDEX IF NOT EXISTS journal_entries_by_link ON journal_entries(link_id);
 CREATE INDEX IF NOT EXISTS journal_lines_by_entry ON journal_lines(journal_entry_id);
 CREATE INDEX IF NOT EXISTS journal_lines_by_account ON journal_lines(account_id);
 CREATE INDEX IF NOT EXISTS proof_of_work_by_task ON proof_of_work(task_id);
+
+CREATE TABLE IF NOT EXISTS fund_settings (
+    id INTEGER PRIMARY KEY,
+    entity_id INTEGER NOT NULL REFERENCES entities(id),
+    setting_name TEXT NOT NULL,
+    value TEXT NOT NULL,
+    effective_date TEXT NOT NULL CHECK (
+        effective_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+    ),
+    source_document_reference TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS fund_settings_by_entity
+ON fund_settings(entity_id, setting_name, effective_date);
 
 CREATE TRIGGER IF NOT EXISTS journal_lines_same_entity
 BEFORE INSERT ON journal_lines
