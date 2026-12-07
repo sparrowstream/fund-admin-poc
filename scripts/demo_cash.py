@@ -4,7 +4,8 @@ The calls are approved by a named GP. Each bank receipt is posted to cash
 suspense before it is matched. No AI model is called.
 
 The run prints how many payments landed in each outcome, and how many
-exceptions went to operations, compliance, or the MLRO.
+exceptions went to operations, compliance, or the MLRO. It then lists the
+cash still in suspense for each fund, with the total and PASS or FAIL.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 import sqlite3
 import sys
 from collections import Counter
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -20,6 +22,7 @@ if str(ROOT) not in sys.path:
 
 from agents.capital_call import run_capital_call
 from agents.cash_matcher import OUTCOMES, CashRunResult, process_statement
+from agents.suspense_check import HELD_PENDING, SuspenseItem, suspense_check
 from ledger.db import connect
 from ledger.exceptions import open_exceptions
 from ledger.settings import TEST_FUNDS, record_cash_settings, record_test_fund_call_settings
@@ -79,6 +82,8 @@ def _call_already_posted(conn: sqlite3.Connection, fund_name: str, due_date: str
     Posting the same call again would stack another receivable on top of the
     notice. A later bank receipt equal to the notice would then look short.
     """
+    # The notice ends with the due date, or with the due date and ", call N".
+    marker = f", due {due_date}"
     row = conn.execute(
         """
         SELECT COUNT(*) AS n
@@ -86,9 +91,9 @@ def _call_already_posted(conn: sqlite3.Connection, fund_name: str, due_date: str
         JOIN entities ON entities.id = journal_entries.entity_id
         WHERE entities.name = ?
           AND journal_entries.description LIKE 'Capital call %'
-          AND substr(journal_entries.description, -10) = ?
+          AND instr(journal_entries.description, ?) > 0
         """,
-        (fund_name, due_date),
+        (fund_name, marker),
     ).fetchone()
     return int(row["n"]) > 0
 
@@ -123,10 +128,59 @@ def summary(conn: sqlite3.Connection, results: list[CashRunResult]) -> str:
     return "\n".join(lines)
 
 
+def suspense_summary(
+    conn: sqlite3.Connection,
+    results: list[CashRunResult],
+    as_of: str,
+) -> str:
+    """One block per fund: each open suspense item, then the total and PASS or FAIL."""
+    lines = [f"Suspense as of {as_of}"]
+    for result in results:
+        check = suspense_check(conn, result.entity_id, as_of)
+        lines.append(result.fund_name)
+        for item in check.items:
+            lines.append(_item_line(item))
+        status = "PASS" if check.passed else "FAIL"
+        lines.append(f"  total {_money(check.total_cents)} {result.currency} {status}")
+    return "\n".join(lines)
+
+
+def _review_date(conn: sqlite3.Connection) -> str:
+    """A date on or after every journal entry, so the check sees the whole book."""
+    row = conn.execute("SELECT MAX(entry_date) AS entry_date FROM journal_entries").fetchone()
+    latest = str(row["entry_date"]) if row is not None and row["entry_date"] else "2026-12-07"
+    today = date.today().isoformat()
+    if today >= latest:
+        return today
+    return latest
+
+
+def _item_line(item: SuspenseItem) -> str:
+    reference = item.payment_ref if item.payment_ref else "-"
+    investor = item.investor_id if item.investor_id else "-"
+    owner = item.owner if item.owner else "-"
+    reason = item.reason
+    if item.exception_type and item.reason == HELD_PENDING:
+        reason = f"{item.reason} ({item.exception_type})"
+    return (
+        f"  {reference}  {investor}  {_money(item.amount_cents)} {item.currency}  "
+        f"{item.value_date}  age {item.age_days}  {reason}  {owner}"
+    )
+
+
+def _money(cents: int) -> str:
+    sign = "-" if cents < 0 else ""
+    amount = abs(cents)
+    return f"{sign}{amount // 100}.{amount % 100:02d}"
+
+
 def main() -> None:
     conn = connect()
     try:
-        print(summary(conn, run(conn)))
+        results = run(conn)
+        print(summary(conn, results))
+        print()
+        print(suspense_summary(conn, results, _review_date(conn)))
     finally:
         conn.close()
 

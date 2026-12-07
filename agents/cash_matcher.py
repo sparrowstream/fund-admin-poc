@@ -7,8 +7,11 @@ is then matched by exact payment reference to a posted capital call.
 A matched payment that passes every check moves from suspense to the
 investor: debit cash suspense, credit capital call receivable. A short
 payment applies what arrived and leaves the rest outstanding. An overpayment
-applies the amount due and leaves the excess in suspense. A late payment is
-applied and marked late. An unmatched payment stays in suspense.
+is one entry: debit cash suspense for the full payment, credit the capital
+call receivable for the amount due, and credit the investor's overpayment
+payable for the excess. A late payment is applied and marked late. An
+unmatched payment stays in suspense. A payment that fails a check is held
+and stays entirely in suspense.
 
 This file does not read data/test/answer_key.csv. There is no AI call.
 """
@@ -36,6 +39,7 @@ DEFAULT_SANCTIONS_PATH = _ROOT / "data" / "test" / "sanctions_list.csv"
 BANK_ACCOUNT = "Bank"
 SUSPENSE_ACCOUNT = "Cash suspense"
 _RECEIVABLE = " capital call receivable"
+_PAYABLE = " overpayment payable"
 _CALL = re.compile(
     r"^Capital call (.*) for (.*) \(([A-Za-z0-9-]+)\), due (\d{4}-\d{2}-\d{2})(?:, call (\d+))?$"
 )
@@ -208,8 +212,11 @@ def _process_payment(
 
     days_late = 0 if call is None else _days_late(payment.value_date, call.due_date)
     outcome, apply_cents = _decide(payment.amount_cents, still_due, days_late, call, checks)
+    # The excess of an overpayment leaves suspense with the amount due. It is
+    # credited to the investor's overpayment payable in that same entry.
+    suspense_cents = 0 if outcome == "over" else payment.amount_cents - apply_cents
     apply_id = None
-    if apply_cents > 0 and call is not None:
+    if call is not None and (apply_cents > 0 or outcome == "over"):
         apply_id = _post_apply(
             conn,
             entity_id,
@@ -219,8 +226,10 @@ def _process_payment(
             call.due_date,
             apply_cents,
             payment.value_date,
+            payment.amount_cents,
         )
-        outstanding[(call.investor_id, call.due_date)] = still_due - apply_cents
+        if apply_cents > 0:
+            outstanding[(call.investor_id, call.due_date)] = still_due - apply_cents
 
     exception_ids = _exceptions(
         conn,
@@ -246,7 +255,7 @@ def _process_payment(
                 "reference": payment.reference,
                 "investor_id": investor_id,
                 "applied_cents": apply_cents,
-                "suspense_cents": payment.amount_cents - apply_cents,
+                "suspense_cents": suspense_cents,
                 "outcome": outcome,
             },
             checks_run=[f"{check.name}: {check.status}" for check in checks],
@@ -262,7 +271,7 @@ def _process_payment(
         outcome=outcome,
         investor_id=investor_id,
         applied_cents=apply_cents,
-        suspense_cents=payment.amount_cents - apply_cents,
+        suspense_cents=suspense_cents,
         late=accepted_late,
         exception_ids=tuple(exception_ids),
         proof_ids=tuple(proof_ids),
@@ -278,7 +287,7 @@ def _decide(
     call: PostedCall | None,
     checks: tuple[CheckResult, ...],
 ) -> tuple[str, int]:
-    """Choose the outcome and how many cents may leave suspense."""
+    """Choose the outcome and how many cents are applied to the receivable."""
     if call is None:
         return "unmatched", 0
     if any(check.status == "fail" for check in checks):
@@ -357,18 +366,21 @@ def _exceptions(
             )
         )
     elif outcome == "over":
+        if call is None:
+            raise RuntimeError("An overpayment has to match a capital call.")
         excess = payment.amount_cents - apply_cents
         exception_ids.append(
             _open(
                 conn,
                 entity_id=entity_id,
                 exception_type="overpayment",
-                investor_id=investor_id,
+                investor_id=call.investor_id,
                 payment_ref=payment.entry_ref,
                 reason=(
                     f"Payment exceeds the amount due by {_money(excess)} {currency}. "
-                    "The amount due was applied. The excess stays in cash suspense "
-                    "pending a refund decision."
+                    "The amount due was applied. The excess was moved to "
+                    f"{call.investor_id} overpayment payable pending a refund or "
+                    "carry-forward decision."
                 ),
                 owner=OPERATIONS,
             )
@@ -450,19 +462,40 @@ def _post_apply(
     due_date: str,
     amount_cents: int,
     value_date: str,
+    payment_cents: int,
 ) -> int:
+    """Apply one payment. An overpayment also credits the excess to a payable.
+
+    amount_cents is the portion credited to the capital call receivable.
+    payment_cents is the whole receipt. When the receipt is larger, the
+    excess is credited to the investor's overpayment payable and cash
+    suspense is debited for the full receipt. A short, late, or exact
+    payment still debits suspense and credits the receivable for the
+    amount received.
+    """
+    if payment_cents <= 0:
+        raise RuntimeError(f"{entry_ref} has nothing to apply.")
+    if amount_cents < 0 or amount_cents > payment_cents:
+        raise RuntimeError(
+            f"{entry_ref} cannot apply {_money(amount_cents)} {currency} "
+            f"from a {_money(payment_cents)} {currency} payment."
+        )
+    excess = payment_cents - amount_cents
     suspense = _account(conn, entity_id, SUSPENSE_ACCOUNT, currency)
-    receivable = _account(conn, entity_id, f"{investor_id}{_RECEIVABLE}", currency)
+    lines = [JournalLine(account_id=suspense, debit=payment_cents, credit=0)]
+    if amount_cents > 0:
+        receivable = _account(conn, entity_id, f"{investor_id}{_RECEIVABLE}", currency)
+        lines.append(JournalLine(account_id=receivable, debit=0, credit=amount_cents))
+    if excess > 0:
+        payable = _account(conn, entity_id, f"{investor_id}{_PAYABLE}", currency)
+        lines.append(JournalLine(account_id=payable, debit=0, credit=excess))
     return post_entry(
         conn,
         entity_id=entity_id,
         entry_date=value_date,
         description=f"Apply {entry_ref} to {investor_id} capital call due {due_date}",
         made_by="cash-matcher",
-        lines=[
-            JournalLine(account_id=suspense, debit=amount_cents, credit=0),
-            JournalLine(account_id=receivable, debit=0, credit=amount_cents),
-        ],
+        lines=lines,
     )
 
 
