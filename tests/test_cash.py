@@ -18,9 +18,13 @@ from agents.capital_call import run_capital_call
 from agents.cash_matcher import process_statement
 from agents.payment_checks import SanctionEntry, load_sanctions, name_score, screen
 from agents.statement_reader import read_statement
+from agents.suspense_check import suspense_check
 from ledger import (
+    JournalLine,
     connect,
+    create_account,
     create_entity,
+    post_entry,
     record_cash_settings,
     record_exception,
     record_setting,
@@ -140,12 +144,18 @@ def test_suspense_postings_balance(conn: sqlite3.Connection, tmp_path: Path) -> 
         "NTRY-5": "held",
     }
     _assert_entries_balance(conn)
-    # 100 + 90 + 125 + 40 + 100 = 455.00 received. Applied: 100 + 90 + 100.
+    # 455.00 received. Suspense is cleared for the 100 paid in full, the 90
+    # short, and the full 125 overpayment. 40 unmatched and 100 held remain.
     assert _net(conn, "Bank", entity_id) == (45_500, 0)
-    assert _net(conn, "Cash suspense", entity_id) == (29_000, 45_500)
+    assert _net(conn, "Cash suspense", entity_id) == (31_500, 45_500)
     assert _net(conn, "INV-02 capital call receivable", entity_id) == (10_000, 9_000)
+    assert _net(conn, "INV-03 capital call receivable", entity_id) == (10_000, 10_000)
+    assert _net(conn, "INV-03 overpayment payable", entity_id) == (0, 2_500)
     assert _net(conn, "INV-04 capital call receivable", entity_id) == (10_000, 0)
     assert _net(conn, "INV-05 capital call receivable", entity_id) == (10_000, 0)
+    over = next(item for item in result.outcomes if item.entry_ref == "NTRY-3")
+    assert over.applied_cents == 10_000
+    assert over.suspense_cents == 0
     full = next(item for item in result.outcomes if item.entry_ref == "NTRY-1")
     assert full.receipt_entry_id < (full.apply_entry_id or 0)
     types = {row["exception_type"] for row in open_exceptions(conn, entity_id=entity_id)}
@@ -201,18 +211,37 @@ def test_short_payment_leaves_the_rest_outstanding(conn: sqlite3.Connection, tmp
     assert "shortfall" in rows[0]["reason"]
 
 
-def test_overpayment_keeps_the_excess_in_suspense(conn: sqlite3.Connection, tmp_path: Path) -> None:
+def test_overpayment_moves_the_excess_to_a_payable(conn: sqlite3.Connection, tmp_path: Path) -> None:
     entity_id, result = _book(conn, tmp_path, amount="125.00")
     outcome = result.outcomes[0]
     assert outcome.outcome == "over"
     assert outcome.applied_cents == 10_000
-    assert outcome.suspense_cents == 2_500
+    assert outcome.suspense_cents == 0
     assert _net(conn, "Bank", entity_id) == (12_500, 0)
-    assert _net(conn, "Cash suspense", entity_id) == (10_000, 12_500)
-    assert _net(conn, "INV-01 capital call receivable", entity_id) == (10_000, 10_000)
+    assert _net(conn, "Cash suspense", entity_id) == (12_500, 12_500)
+    receivable_debit, receivable_credit = _net(conn, "INV-01 capital call receivable", entity_id)
+    assert receivable_debit == 10_000
+    assert receivable_credit == 10_000
+    assert receivable_credit <= receivable_debit
+    assert _net(conn, "INV-01 overpayment payable", entity_id) == (0, 2_500)
+    assert _lines(conn, outcome.apply_entry_id) == [
+        ("Cash suspense", 12_500, 0),
+        ("INV-01 capital call receivable", 0, 10_000),
+        ("INV-01 overpayment payable", 0, 2_500),
+    ]
+    _assert_entries_balance(conn)
     rows = open_exceptions(conn, payment_ref="NTRY-1")
     assert [(row["exception_type"], row["owner"]) for row in rows] == [("overpayment", "operations")]
-    assert "refund" in rows[0]["reason"]
+    assert rows[0]["reason"] == (
+        "Payment exceeds the amount due by 25.00 USD. "
+        "The amount due was applied. The excess was moved to "
+        "INV-01 overpayment payable pending a refund or carry-forward decision."
+    )
+    check = suspense_check(conn, entity_id, DUE)
+    assert check.passed
+    assert check.items == ()
+    assert check.total_cents == 0
+    assert check.balance_cents == 0
 
 
 def test_late_payment_is_applied_and_marked_late(conn: sqlite3.Connection, tmp_path: Path) -> None:
@@ -254,6 +283,14 @@ def test_unmatched_reference_stays_in_suspense(conn: sqlite3.Connection, tmp_pat
         ("unmatched", "operations", None)
     ]
     assert "manual matching" in rows[0]["reason"]
+    check = suspense_check(conn, entity_id, DUE)
+    assert check.passed
+    assert check.total_cents == 10_000
+    assert check.balance_cents == 10_000
+    assert [
+        (item.payment_ref, item.investor_id, item.amount_cents, item.reason, item.owner)
+        for item in check.items
+    ] == [("NTRY-1", None, 10_000, "unmatched", "operations")]
 
 
 def test_third_party_payer_is_held_for_the_mlro(conn: sqlite3.Connection, tmp_path: Path) -> None:
@@ -359,6 +396,14 @@ def test_held_payment_never_reaches_an_investor_account(
         """
     ).fetchone()
     assert int(applied["n"]) == 0
+    check = suspense_check(conn, entity_id, DUE)
+    assert check.passed
+    assert check.total_cents == 10_000
+    assert check.balance_cents == 10_000
+    assert [
+        (item.payment_ref, item.investor_id, item.amount_cents, item.reason, item.owner)
+        for item in check.items
+    ] == [("NTRY-1", "INV-01", 10_000, "held pending review", "MLRO")]
 
 
 def test_screen_covers_name_bank_and_country_for_either_direction() -> None:
@@ -518,7 +563,12 @@ def test_exception_status_change_is_a_new_row(conn: sqlite3.Connection) -> None:
 
 
 def test_cash_agents_refuse_the_answer_key(conn: sqlite3.Connection, tmp_path: Path) -> None:
-    for name in ("statement_reader.py", "cash_matcher.py", "payment_checks.py"):
+    for name in (
+        "statement_reader.py",
+        "cash_matcher.py",
+        "payment_checks.py",
+        "suspense_check.py",
+    ):
         source = (ROOT / "agents" / name).read_text(encoding="utf-8")
         assert "answer_key.csv" in source
         assert "answer key" in source
@@ -560,7 +610,7 @@ def test_every_planted_case_lands_on_the_expected_outcome(conn: sqlite3.Connecti
 
     _assert_entries_balance(conn)
     for result in results:
-        left = sum(item.amount_cents - item.applied_cents for item in result.outcomes)
+        left = sum(item.suspense_cents for item in result.outcomes)
         suspense_debit, suspense_credit = _net(conn, "Cash suspense", result.entity_id)
         bank_debit, bank_credit = _net(conn, "Bank", result.entity_id)
         assert suspense_credit - suspense_debit == left
@@ -660,10 +710,20 @@ def test_every_planted_case_lands_on_the_expected_outcome(conn: sqlite3.Connecti
             assert item.outcome == "over"
             assert item.applied_cents == due_cents
             assert paid > due_cents
-            assert item.suspense_cents == paid - due_cents
+            assert item.suspense_cents == 0
             assert applied == due_cents
+            assert applied <= called
+            payable_debit, payable_credit = _net(
+                conn, f"{row['investor_id']} overpayment payable", entity_id
+            )
+            assert payable_debit == 0
+            assert payable_credit == paid - due_cents
             assert found == {("overpayment", "operations")}
-            assert any("refund" in exc["reason"] for exc in exceptions)
+            assert any(
+                f"{row['investor_id']} overpayment payable" in exc["reason"]
+                and "carry-forward" in exc["reason"]
+                for exc in exceptions
+            )
         elif case_type == "unusual_payment_method":
             assert item.outcome == "held" and item.applied_cents == 0 and applied == 0
             assert found == {("payment_method", "operations")}
@@ -705,6 +765,80 @@ def test_payments_not_in_the_answer_key_are_paid_in_full_and_on_time(
     payment_count = sum(len(result.outcomes) for result in results)
     assert checked == payment_count - len(planted)
     assert checked > 0
+
+
+def test_suspense_check_passes_for_both_funds_after_the_demo(conn: sqlite3.Connection) -> None:
+    results = run(conn)
+    as_of = date(2026, 12, 7)
+    assert results
+    for result in results:
+        check = suspense_check(conn, result.entity_id, as_of.isoformat())
+        suspense_debit, suspense_credit = _net(conn, "Cash suspense", result.entity_id)
+        balance = suspense_credit - suspense_debit
+        assert balance > 0
+        assert check.balance_cents == balance
+        assert check.total_cents == balance
+        assert sum(item.amount_cents for item in check.items) == balance
+        assert check.passed
+        assert check.items
+        for item in check.items:
+            assert item.reason in {"unmatched", "held pending review"}
+            assert item.owner in {"operations", "compliance", "MLRO"}
+            assert item.amount_cents > 0
+            assert item.currency == result.currency
+            assert item.age_days == (as_of - date.fromisoformat(item.value_date)).days
+            if item.reason == "unmatched":
+                assert item.owner == "operations"
+                assert item.investor_id is None
+            else:
+                assert item.investor_id
+    receivable = conn.execute(
+        """
+        SELECT accounts.name AS name,
+               SUM(journal_lines.debit) AS debits,
+               SUM(journal_lines.credit) AS credits
+        FROM journal_lines
+        JOIN accounts ON accounts.id = journal_lines.account_id
+        WHERE accounts.name LIKE '% capital call receivable'
+        GROUP BY accounts.id
+        """
+    ).fetchall()
+    assert receivable
+    for row in receivable:
+        assert int(row["credits"]) <= int(row["debits"])
+
+
+def test_unexplained_suspense_receipt_fails_the_check(
+    conn: sqlite3.Connection,
+) -> None:
+    entity_id = _entity(conn)
+    bank = create_account(conn, "Bank", entity_id=entity_id, currency="USD")
+    suspense = create_account(conn, "Cash suspense", entity_id=entity_id, currency="USD")
+    post_entry(
+        conn,
+        entity_id=entity_id,
+        entry_date="2026-04-01",
+        description="Cash received NTRY-X from Pat Testpayer on 2026-04-01",
+        made_by="test",
+        lines=[
+            JournalLine(account_id=bank, debit=5_000, credit=0),
+            JournalLine(account_id=suspense, debit=0, credit=5_000),
+        ],
+    )
+    check = suspense_check(conn, entity_id, "2026-04-11")
+    assert len(check.items) == 1
+    item = check.items[0]
+    assert item.payment_ref == "NTRY-X"
+    assert item.investor_id is None
+    assert item.amount_cents == 5_000
+    assert item.currency == "USD"
+    assert item.value_date == "2026-04-01"
+    assert item.age_days == 10
+    assert item.reason == "UNEXPLAINED"
+    assert item.owner is None
+    assert check.total_cents == 5_000
+    assert check.balance_cents == 5_000
+    assert check.passed is False
 
 
 def _entity(conn: sqlite3.Connection, *, threshold: str | None = None) -> int:
