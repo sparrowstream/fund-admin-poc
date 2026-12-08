@@ -413,24 +413,43 @@ def test_test_funds_get_the_three_call_settings(conn: sqlite3.Connection) -> Non
     ).fetchall()
     assert [(row["fund"], row["setting_name"], row["value"]) for row in rows] == [
         ("Fictional Bramble Test Fund I", "call_limit", "unfunded_commitment"),
+        ("Fictional Bramble Test Fund I", "default_interest_rate", "TO CONFIRM"),
+        ("Fictional Bramble Test Fund I", "first_reminder_business_days", "1"),
+        ("Fictional Bramble Test Fund I", "gp_escalation_business_days", "10"),
         ("Fictional Bramble Test Fund I", "maximum_call_percent", "25"),
         ("Fictional Bramble Test Fund I", "minimum_notice_business_days", "10"),
         ("Fictional Bramble Test Fund I", "receiving_account_number", "TEST-COLLECTION-GBP"),
         ("Fictional Bramble Test Fund I", "receiving_bank_bic", "FAKEGBXX"),
         ("Fictional Bramble Test Fund I", "receiving_bank_currency", "GBP"),
         ("Fictional Bramble Test Fund I", "receiving_bank_name", "Fictional Custodian Test Bank"),
+        ("Fictional Bramble Test Fund I", "second_reminder_business_days", "5"),
         ("Fictional Larkspur Test Fund I", "call_limit", "unfunded_commitment"),
+        ("Fictional Larkspur Test Fund I", "default_interest_rate", "TO CONFIRM"),
+        ("Fictional Larkspur Test Fund I", "first_reminder_business_days", "1"),
+        ("Fictional Larkspur Test Fund I", "gp_escalation_business_days", "10"),
         ("Fictional Larkspur Test Fund I", "maximum_call_percent", "25"),
         ("Fictional Larkspur Test Fund I", "minimum_notice_business_days", "10"),
         ("Fictional Larkspur Test Fund I", "receiving_account_number", "TEST-COLLECTION-USD"),
         ("Fictional Larkspur Test Fund I", "receiving_bank_bic", "FAKEUSXX"),
         ("Fictional Larkspur Test Fund I", "receiving_bank_currency", "USD"),
         ("Fictional Larkspur Test Fund I", "receiving_bank_name", "Fictional Custodian Test Bank"),
+        ("Fictional Larkspur Test Fund I", "second_reminder_business_days", "5"),
     ]
     assert all(row["effective_date"] == "2026-01-01" for row in rows)
+    chase_names = {
+        "default_interest_rate",
+        "first_reminder_business_days",
+        "gp_escalation_business_days",
+        "second_reminder_business_days",
+    }
     for row in rows:
         if str(row["setting_name"]).startswith("receiving_"):
             assert "collection account" in row["source_document_reference"]
+        elif row["setting_name"] in chase_names:
+            assert (
+                row["source_document_reference"]
+                == "TEST-LPA (placeholder, to confirm per fund agreement)"
+            )
         else:
             assert "Fictional test LPA" in row["source_document_reference"]
     setting_id = conn.execute("SELECT id FROM fund_settings LIMIT 1").fetchone()["id"]

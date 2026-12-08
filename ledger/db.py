@@ -35,6 +35,7 @@ APPEND_ONLY_TABLES = (
     "proof_of_work",
     "fund_settings",
     "exceptions",
+    "chasers",
 )
 
 _ENTITY_TYPE_LIST = ", ".join(f"'{name}'" for name in ENTITY_TYPES)
@@ -129,6 +130,19 @@ CREATE TABLE IF NOT EXISTS exceptions (
 
 CREATE INDEX IF NOT EXISTS exceptions_by_entity
 ON exceptions(entity_id, payment_ref, id);
+
+CREATE TABLE IF NOT EXISTS chasers (
+    id INTEGER PRIMARY KEY,
+    entity_id INTEGER NOT NULL REFERENCES entities(id),
+    investor_id TEXT NOT NULL CHECK (length(investor_id) > 0),
+    call_reference TEXT NOT NULL CHECK (length(call_reference) > 0),
+    stage TEXT NOT NULL CHECK (stage IN ('first_reminder', 'second_reminder')),
+    as_of_date TEXT NOT NULL CHECK (as_of_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    letter_text TEXT NOT NULL CHECK (length(letter_text) > 0),
+    ai_model TEXT NOT NULL CHECK (length(ai_model) > 0),
+    recorded_at TEXT NOT NULL,
+    UNIQUE (entity_id, investor_id, call_reference, stage)
+);
 
 CREATE TRIGGER IF NOT EXISTS journal_lines_same_entity
 BEFORE INSERT ON journal_lines

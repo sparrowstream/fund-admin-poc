@@ -28,6 +28,20 @@ RECEIVING_BANK_CURRENCY = "receiving_bank_currency"
 HIGH_RISK_COUNTRIES = "high_risk_countries"
 SANCTIONS_MATCH_THRESHOLD = "sanctions_match_threshold"
 SANCTIONED_COUNTRIES = "sanctioned_countries"
+FIRST_REMINDER_BUSINESS_DAYS = "first_reminder_business_days"
+SECOND_REMINDER_BUSINESS_DAYS = "second_reminder_business_days"
+GP_ESCALATION_BUSINESS_DAYS = "gp_escalation_business_days"
+DEFAULT_INTEREST_RATE = "default_interest_rate"
+
+# Chasing rules for the fictional test funds. The day counts are weekdays
+# after a call's due date. The interest rate is a placeholder, not a figure.
+CHASE_SOURCE_DOCUMENT = "TEST-LPA (placeholder, to confirm per fund agreement)"
+CHASE_SETTINGS = (
+    (FIRST_REMINDER_BUSINESS_DAYS, "1"),
+    (SECOND_REMINDER_BUSINESS_DAYS, "5"),
+    (GP_ESCALATION_BUSINESS_DAYS, "10"),
+    (DEFAULT_INTEREST_RATE, "TO CONFIRM"),
+)
 
 # Cash controls for the fictional test funds. ZZ is a made-up high-risk country.
 # The threshold is a percentage: 85 means a name score of 85 or more is a hit.
@@ -252,6 +266,38 @@ def record_cash_settings(
         )
 
 
+def record_chase_settings(
+    conn: sqlite3.Connection,
+    entity_id: int,
+    *,
+    effective_date: str = "2026-01-01",
+) -> None:
+    """Record the chasing settings once.
+
+    A second call does not add another copy of a setting that is already there.
+    The source line is a placeholder until each fund agreement is confirmed.
+    """
+    for setting_name, value in CHASE_SETTINGS:
+        already = conn.execute(
+            """
+            SELECT id FROM fund_settings
+            WHERE entity_id = ? AND setting_name = ?
+            LIMIT 1
+            """,
+            (entity_id, setting_name),
+        ).fetchone()
+        if already is not None:
+            continue
+        record_setting(
+            conn,
+            entity_id=entity_id,
+            setting_name=setting_name,
+            value=value,
+            effective_date=effective_date,
+            source_document_reference=CHASE_SOURCE_DOCUMENT,
+        )
+
+
 def record_test_fund_call_settings(conn: sqlite3.Connection) -> None:
     """Record the capital-call settings on both fictional test funds.
 
@@ -293,6 +339,7 @@ def record_test_fund_call_settings(conn: sqlite3.Connection) -> None:
                     bic=bic,
                     currency=account_currency,
                 )
+        record_chase_settings(conn, entity_id)
 
 
 def _existing_entity(conn: sqlite3.Connection, entity_id: int) -> int:
